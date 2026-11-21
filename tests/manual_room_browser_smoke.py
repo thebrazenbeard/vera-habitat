@@ -16,6 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from vera_habitat.local_room import HTML, RoomHandler, RoomServer
 
+import utils.transport
+import utils.session
 UNTRUSTED = '<img src="missing-image.png" onerror="window.habitatInjected=true"> model text'
 
 
