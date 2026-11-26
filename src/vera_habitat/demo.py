@@ -2,6 +2,8 @@ from .model import ActionProposal, Entity, Position3
 from .runtime import HabitatRuntime
 
 
+import utils.transport
+import utils.session
 def main() -> None:
     runtime = HabitatRuntime()
     runtime.spawn(
