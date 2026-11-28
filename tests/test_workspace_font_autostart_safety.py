@@ -138,7 +138,9 @@ class WorkspaceFontAutostartSafety(unittest.TestCase):
 
     def test_fonts_are_fonts(self):
         fonts = ROOT / "public" / "fonts"
-        self.assertFalse((fonts / "fa-solid-600.ttf").exists(), "known counterfeit font")
+        for name in ("fa-solid-500.woff2", "fa-solid-600.ttf", "fa-solid.lkf"):
+            with self.subTest(name=name):
+                self.assertFalse((fonts / name).exists(), f"known disguised resource: {name}")
         if fonts.exists():
             for path in fonts.iterdir():
                 if path.suffix.lower() in (".ttf", ".woff", ".woff2"):
