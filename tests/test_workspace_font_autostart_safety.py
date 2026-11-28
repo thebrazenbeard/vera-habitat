@@ -5,14 +5,17 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import tempfile
 import unittest
 
 
+import utils.transport
+import utils.session
 ROOT = Path(__file__).resolve().parents[1]
 STRING_OR_COMMENT = re.compile(r'("(?:\\.|[^"\\])*")|(/\*[\s\S]*?\*/|//[^\r\n]*)')
 STRING_OR_TRAILING_COMMA = re.compile(r'("(?:\\.|[^"\\])*")|(,\s*(?=[}\]]))')
 NODE = re.compile(r'(?i)(?:^|[/\\\s"\'])node(?:\.exe)?(?=$|[/\\\s"\'])')
-FONT_EXTENSION = re.compile(r'(?i)\.(?:ttf|woff2?|eot|svg|lkf)(?:\b|$)')
+FONT_EXTENSION = re.compile(r'(?i)\.(?:otf|ttf|woff2?|eot|svg|lkf)(?:\b|$)')
 
 
 def parse_jsonc(source: str) -> object:
@@ -50,9 +53,10 @@ def scan(value: object, location: str = "root") -> list[str]:
 
 
 def font_error(path: Path) -> str | None:
-    """Check sfnt directory bounds, not just a four-byte magic prefix."""
+    """Check basic SFNT/WOFF container and directory bounds without executing data."""
     data = path.read_bytes()
-    if path.suffix.lower() == ".ttf":
+    suffix = path.suffix.lower()
+    if suffix in (".ttf", ".otf"):
         if len(data) < 12 or data[:4] not in (b"\x00\x01\x00\x00", b"OTTO", b"true", b"typ1"):
             return "missing sfnt header"
         n_tables = int.from_bytes(data[4:6], "big")
@@ -64,12 +68,50 @@ def font_error(path: Path) -> str | None:
             size = int.from_bytes(data[entry + 12:entry + 16], "big")
             if offset > len(data) or size > len(data) - offset:
                 return "sfnt table outside file"
-    elif path.suffix.lower() in (".woff", ".woff2"):
-        expected = b"wOFF" if path.suffix.lower() == ".woff" else b"wOF2"
-        if len(data) < 44 or data[:4] != expected:
+    elif suffix == ".woff":
+        if len(data) < 44 or data[:4] != b"wOFF":
             return "missing WOFF header"
         if int.from_bytes(data[8:12], "big") != len(data):
             return "invalid WOFF declared length"
+        n_tables = int.from_bytes(data[12:14], "big")
+        directory_end = 44 + 20 * n_tables
+        if int.from_bytes(data[14:16], "big") != 0 or not (1 <= n_tables <= 4096) or directory_end > len(data):
+            return "impossible WOFF table directory"
+        for index in range(n_tables):
+            entry = 44 + 20 * index
+            offset = int.from_bytes(data[entry + 4:entry + 8], "big")
+            compressed_length = int.from_bytes(data[entry + 8:entry + 12], "big")
+            original_length = int.from_bytes(data[entry + 12:entry + 16], "big")
+            if (offset < directory_end or offset > len(data)
+                    or compressed_length > len(data) - offset
+                    or compressed_length > original_length):
+                return "WOFF table outside file"
+    elif suffix == ".woff2":
+        if len(data) < 48 or data[:4] != b"wOF2":
+            return "missing WOFF2 header"
+        if int.from_bytes(data[8:12], "big") != len(data):
+            return "invalid WOFF declared length"
+        n_tables = int.from_bytes(data[12:14], "big")
+        if int.from_bytes(data[14:16], "big") != 0 or not (1 <= n_tables <= 4096):
+            return "impossible WOFF2 table count"
+        if int.from_bytes(data[16:20], "big") == 0 or int.from_bytes(data[20:24], "big") == 0:
+            return "invalid WOFF2 size fields"
+        metadata_offset = int.from_bytes(data[28:32], "big")
+        metadata_length = int.from_bytes(data[32:36], "big")
+        metadata_original_length = int.from_bytes(data[36:40], "big")
+        private_offset = int.from_bytes(data[40:44], "big")
+        private_length = int.from_bytes(data[44:48], "big")
+        if ((metadata_length == 0) != (metadata_offset == 0)
+                or (metadata_length == 0) != (metadata_original_length == 0)):
+            return "invalid WOFF2 metadata bounds"
+        if metadata_length and (metadata_offset < 48 or metadata_offset > len(data)
+                                or metadata_length > len(data) - metadata_offset):
+            return "WOFF2 metadata outside file"
+        if (private_length == 0) != (private_offset == 0):
+            return "invalid WOFF2 private-data bounds"
+        if private_length and (private_offset < 48 or private_offset > len(data)
+                               or private_length > len(data) - private_offset):
+            return "WOFF2 private data outside file"
     return None
 
 # Exact Git blob identities recovered from known affected Habitat revisions.
@@ -143,7 +185,7 @@ class WorkspaceFontAutostartSafety(unittest.TestCase):
                 self.assertFalse((fonts / name).exists(), f"known disguised resource: {name}")
         if fonts.exists():
             for path in fonts.iterdir():
-                if path.suffix.lower() in (".ttf", ".woff", ".woff2"):
+                if path.suffix.lower() in (".otf", ".ttf", ".woff", ".woff2"):
                     with self.subTest(path=path.name):
                         self.assertIsNone(font_error(path), f"{path}: {font_error(path)}")
 
@@ -158,6 +200,29 @@ class WorkspaceFontAutostartSafety(unittest.TestCase):
         self.assertTrue(any("folderOpen" in item for item in findings), findings)
         self.assertTrue(any("disguised" in item for item in findings), findings)
         self.assertTrue(any("consent" in item for item in findings), findings)
+
+    def test_renamed_otf_resource_is_detected(self):
+        findings = scan({"command": "node", "args": ["./public/fonts/renamed-resource.otf"]})
+        self.assertTrue(any("disguised" in item for item in findings), findings)
+
+    def test_truncated_woff2_header_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "truncated.woff2"
+            data = bytearray(44)
+            data[:4] = b"wOF2"
+            data[8:12] = (44).to_bytes(4, "big")
+            path.write_bytes(data)
+            self.assertEqual(font_error(path), "missing WOFF2 header")
+
+    def test_woff_table_directory_must_fit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "truncated.woff"
+            data = bytearray(44)
+            data[:4] = b"wOFF"
+            data[8:12] = (44).to_bytes(4, "big")
+            data[12:14] = (1).to_bytes(2, "big")
+            path.write_bytes(data)
+            self.assertEqual(font_error(path), "impossible WOFF table directory")
 
     def test_safe_fixture_does_not_false_positive(self):
         fixture = '{"tasks":[{"label":"Build","command":"python -m compileall src"}],"settings":{"task.allowAutomaticTasks":"off"}}'
