@@ -1,13 +1,1 @@
-__pycache__/
-.pytest_cache/
-*.py[cod]
-.venv/
-dist/
-build/
-*.egg-info/
-branch_structure.json
-temp_auto_push.bat
-temp_interactive_push.bat
-.gitignore
-node_modules
-config.bat
+__pycache__/\r\n.pytest_cache/\r\n*.py[cod]\r\n.venv/\r\ndist/\r\nbuild/\r\n*.egg-info/\r\nbranch_structure.json\r\ntemp_auto_push.bat\r\ntemp_interactive_push.bat\r\n.gitignore\r\nnode_modules\r\n
